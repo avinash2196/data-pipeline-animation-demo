@@ -1,11 +1,18 @@
+/**
+ * App.tsx
+ *
+ * Application entry point. Renders the DataPipelineAnimation at full viewport
+ * width on a neutral slate background. The `loop` prop is enabled so visitors
+ * can watch the animation replay continuously without any interaction.
+ *
+ * In a real application you would embed DataPipelineAnimation inside a
+ * larger dashboard or documentation page and control `start`/`loop` via
+ * application state.
+ */
 import DataPipelineAnimation from "./flows/data-pipeline/DataPipelineAnimation";
 
 export default function App() {
   return (
-    <div className="min-h-screen bg-slate-100 flex items-center justify-center p-8">
-      <div className="w-[960px] max-w-full">
-        <DataPipelineAnimation fileIconUrl="/icons/file-icon.png" />
-      </div>
-    </div>
+    <DataPipelineAnimation loop loopDelayMs={1200} />
   );
 }
