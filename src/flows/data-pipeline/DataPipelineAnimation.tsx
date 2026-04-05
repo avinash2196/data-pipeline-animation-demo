@@ -1,12 +1,40 @@
+/**
+ * DataPipelineAnimation.tsx
+ *
+ * Animated visualisation of a healthcare data pipeline showing how patient
+ * data flows from an external clinic database through an internal processing
+ * stage and out to a queue-token provider.
+ *
+ * Component hierarchy
+ * ───────────────────
+ *  DataPipelineAnimation   ← main export; owns the global timeline `t`
+ *    DbIconWithLabel        ← database / storage node with glow state
+ *    ProcessIconWithLabel   ← process-step node with glow + scale state
+ *    AnimatedArrow          ← growing horizontal arrow between nodes
+ *    PacketAlongPath        ← icon that travels along an SVG Bézier path
+ *
+ * Animation model
+ * ───────────────
+ * A single floating-point value `t ∈ [0, 1]` drives everything.  Each
+ * visual element is assigned a sub-window [a, b] via `mapWindow`, then
+ * eased with `easeInOutQuad`.  requestAnimationFrame advances `t` at a
+ * speed proportional to the `speed` prop.
+ *
+ * See `src/utils/animationHelpers.ts` for the pure math utilities.
+ *
+ * Design trade-offs
+ * ─────────────────
+ * • Single-timeline approach: easy to reason about synchronisation but
+ *   makes it harder to pause/resume individual stages independently.
+ * • Layout is calculated imperatively via getBoundingClientRect so that
+ *   arrow lengths respond automatically to responsive container widths.
+ * • ResizeObserver is used (with window resize fallback) to recompute
+ *   geometry when the viewport changes.
+ */
+
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
-
-/* ========= helpers ========= */
-const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
-const mapWindow = (t: number, a: number, b: number) =>
-  t <= a ? 0 : t >= b ? 1 : (t - a) / (b - a);
-const easeInOutQuad = (t: number) =>
-  t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+import { clamp01, mapWindow, easeInOutQuad } from "../../utils/animationHelpers";
 
 /* ========= assets ========= */
 const DEFAULT_DB_ICON = "/icons/db-icon.png";
@@ -14,18 +42,33 @@ const DEFAULT_FHIR_ICON = "/icons/fhir-icon.png";
 const DEFAULT_PROCESS_ICON = "/icons/process-icon.png";
 const DEFAULT_TOKEN_ICON = "/icons/token-icon.png";
 
-/* ========= sizing (2×) ========= */
+/* ========= sizing ========= */
+/** Visual size of each database / storage node in pixels. */
 const DB_SIZE = 450;
+/** Visual size of each process-step node in pixels. */
 const PROCESS_SIZE = 450;
+/** Size of the FHIR data packet icon that travels along the arc path. */
 const FHIR_SIZE = 180;
+/** Size of the queue token icon that travels along the arc path. */
 const TOKEN_SIZE = 150;
 
 /* ========= spacing ========= */
+/** Extra horizontal gap between the external DB and our DB column. */
 const SPACER_EXT_TO_OUR = 120;
+/** Vertical/horizontal gap between major row items. */
 const GAP_ROW_BETWEEN = 40;
+/** Pixel gap left between an arrow's tip and the start of the next node. */
 const STOP_GAP = 16;
 
-/* ========= db icon with inlined label ========= */
+/**
+ * DbIconWithLabel
+ *
+ * Renders a database / storage node as a square icon with an overlay label.
+ * The `active` prop triggers a green glow ring (via Framer Motion spring)
+ * to indicate this node is currently receiving or emitting data.
+ *
+ * Used for: External Clinic DB, Our DB, and Queue Token output node.
+ */
 const DbIconWithLabel: React.FC<{
   src?: string;
   label: string;
@@ -55,7 +98,17 @@ const DbIconWithLabel: React.FC<{
   </motion.div>
 );
 
-/* ========= process icon with inlined label ========= */
+/**
+ * ProcessIconWithLabel
+ *
+ * Represents a single step inside the CheckIn Process block (Consent,
+ * Payment, Barcode/Queue Token generation).  Uses `React.forwardRef` so
+ * the parent component can measure its DOM position with getBoundingClientRect
+ * and compute correct arrow lengths dynamically.
+ *
+ * The `active` prop triggers a blue glow ring and a slight scale-up to
+ * visually emphasise that this step is currently executing.
+ */
 const ProcessIconWithLabel = React.forwardRef<HTMLDivElement, {
   label: string;
   src?: string;
@@ -86,7 +139,21 @@ const ProcessIconWithLabel = React.forwardRef<HTMLDivElement, {
 ));
 ProcessIconWithLabel.displayName = "ProcessIconWithLabel";
 
-/* ========= animated arrow ========= */
+/**
+ * AnimatedArrow
+ *
+ * A horizontal arrow that grows from left to right as `progress` advances
+ * from 0 → 1.  Once `progress` reaches 1 the arrow "latches" at full
+ * length and stays visible for the remainder of the animation (sticky mode).
+ *
+ * Props:
+ *  - `progress`     Current 0-1 fill value driven by the parent timeline.
+ *  - `length`       Target pixel length; computed dynamically from DOM layout.
+ *  - `sticky`       Keep arrow visible after progress reaches 1 (default: true).
+ *  - `resetKey`     Increment to reset latch state (used on loop restart).
+ *  - `endMargin`    Pixel gap before the arrowhead (reserved for future use).
+ *  - `headFadeUntil` Fade threshold for the arrowhead at very low progress.
+ */
 const AnimatedArrow: React.FC<{
   progress: number;
   length?: number;
@@ -132,7 +199,24 @@ const AnimatedArrow: React.FC<{
   );
 };
 
-/* ========= packet along an SVG path ========= */
+/**
+ * PacketAlongPath
+ *
+ * Renders a child element (icon) that travels along an SVG cubic Bézier path
+ * as `progress` advances from 0 → 1, then fades out near the destination.
+ *
+ * The component:
+ *  1. Stores a ref to an invisible SVG <path> element to measure total length.
+ *  2. Uses `getPointAtLength` to find the current x/y position.
+ *  3. Optionally computes the tangent angle so the icon rotates to face its
+ *     direction of travel (`rotateToPath`).
+ *  4. Applies a fade-out starting at `fadeFrom` so the icon dissolves into
+ *     the destination node rather than snapping away.
+ *
+ * Design note: The path is rendered as an invisible SVG overlay on top of
+ * the normal flex layout, decoupling animation positioning from the DOM
+ * document flow.
+ */
 const PacketAlongPath: React.FC<{
   progress: number;
   pathD: string;
@@ -220,13 +304,44 @@ const PacketAlongPath: React.FC<{
   );
 };
 
-/* ========= main component ========= */
+/** Custom icon paths for the three database nodes in the diagram. */
 type DbIconPaths = {
+  /** Icon for the external clinic source database. */
   external?: string;
+  /** Icon for our internal database. */
   our?: string;
+  /** Icon for the queue token output node. */
   token?: string;
 };
 
+/**
+ * DataPipelineAnimation
+ *
+ * Top-level component for the animated healthcare data pipeline diagram.
+ *
+ * Pipeline stages (left → right):
+ *  1. External Clinic Patient DB  — source of raw patient records
+ *  2. (arc) FHIR packet travels from External DB to Our DB
+ *  3. Our DB  — internal storage that receives normalised FHIR data
+ *  4. (arrow) Our DB → CheckIn Process block
+ *  5. CheckIn Process: Consent → Payment → Barcode / Queue Token generation
+ *  6. (arc) Queue token travels out to the Queue Token Provider node
+ *  7. Queue Token Provider  — output: token + provider + wait-time data
+ *
+ * Props:
+ *  @param speed         Animation playback multiplier (default 1).  Higher
+ *                       values make the animation complete faster.
+ *  @param dbIcons       Optional custom icon URLs for each DB node.
+ *  @param processIcon   Optional custom icon URL for each process step.
+ *  @param fhirIcon      Optional custom icon URL for the FHIR packet.
+ *  @param tokenIcon     Optional custom icon URL for the queue token packet.
+ *  @param start         Set to false to pause the animation (default true).
+ *  @param loop          Restart the animation after it completes (default false).
+ *  @param loopDelayMs   Milliseconds to wait before restarting (default 800).
+ *  @param onComplete    Callback fired once when `t` reaches 1.
+ *  @param debugStroke   Render the SVG arc path as a visible grey line for
+ *                       debugging layout (default false).
+ */
 export default function DataPipelineAnimation({
   speed = 1,
   dbIcons,
@@ -371,8 +486,8 @@ export default function DataPipelineAnimation({
   // Compute paths + dynamic arrow lengths
   useLayoutEffect(() => {
     const computeLenToTargetLeft = (
-      startRef: React.RefObject<HTMLDivElement>,
-      targetRef: React.RefObject<HTMLElement>,
+      startRef: React.RefObject<HTMLDivElement | null>,
+      targetRef: React.RefObject<HTMLElement | null>,
       gap: number
     ) => {
       const wrap = getWrapRect();
